@@ -22,13 +22,15 @@ def get_double_trap_rounds(discipline=None):
                 c1."name" as choke1, c1.constriction as constriction1,
                 c2."name" as choke2, c2.constriction as constriction2,
                 dt.num_break, dt.starting_station,
-                dt.distance_yard, dt.distance_m, dt.remarks
+                dt.distance_yard, dt.distance_m, dt.remarks, t.target_name
             from firearm_visit v
             join firearm_end e on v.id = e.firearm_visit_id
-            join firearm_model m on e.firearm_model_id = m.id
-            join firearm_ammunition a on e.firearm_ammunition_id = a.id
-            join firearm_cartridge car on a.firearm_cartridge_id = car.id
+            -- left joins: VR rounds (target 32) have no ammunition or cartridge
+            left join firearm_model m on e.firearm_model_id = m.id
+            left join firearm_ammunition a on e.firearm_ammunition_id = a.id
+            left join firearm_cartridge car on a.firearm_cartridge_id = car.id
             join double_trap_round dt on e.id = dt.firearm_end_id
+            left join firearm_target t on e.firearm_target_id = t.id
             left join shotgun_choke c1 on dt.shotgun_choke_id1 = c1.id
             left join shotgun_choke c2 on dt.shotgun_choke_id2 = c2.id
             order by visit_date desc, e.id desc
@@ -45,6 +47,7 @@ def get_double_trap_rounds(discipline=None):
                 "Visit Date": row[1].strftime("%Y-%m-%d") if row[1] else None,
                 "End ID": row[2],
                 "Discipline": row[3],
+                "Target": row[19],
                 "Dist (yd)": row[16],
                 "Dist (m)": row[17],
                 "Breaks": row[14],
@@ -83,6 +86,7 @@ COLUMNS = [
     {"name": "Visit Date",            "id": "Visit Date",            "type": "text"},
     {"name": "End ID",                "id": "End ID",                "type": "numeric"},
     {"name": "Discipline",            "id": "Discipline",            "type": "text"},
+    {"name": "Target",                "id": "Target",                "type": "text"},
     {"name": "Dist (yd)",             "id": "Dist (yd)",             "type": "numeric"},
     {"name": "Dist (m)",              "id": "Dist (m)",              "type": "numeric"},
     {"name": "Breaks",                "id": "Breaks",                "type": "numeric"},

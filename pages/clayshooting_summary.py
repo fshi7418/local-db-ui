@@ -18,6 +18,7 @@ DISCIPLINE_TARGETS = [
     ("ATA Trap Doubles", [22]),
     ("NSSA Skeet (VR)", [31]),
     ("International Skeet (VR)", [30]),
+    ("ATA Trap Doubles (VR)", [32]),
 ]
 
 
