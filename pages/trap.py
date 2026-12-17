@@ -22,13 +22,15 @@ def get_trap_rounds(discipline=None):
                 c1.constriction as constriction1, c1.diametre_in as diametre_in1,
                 c2_ma."name" as choke_manufacturer2, c2."name" as choke2,
                 c2.constriction as constriction2, c2.diametre_in as diametre_in2,
-                t.num_break, t.distance_yard, t.distance_m, t.remarks
+                t.num_break, t.distance_yard, t.distance_m, t.remarks, tgt.target_name
             from firearm_visit v
             join firearm_end e on v.id = e.firearm_visit_id
-            join firearm_model m on e.firearm_model_id = m.id
-            join firearm_ammunition a on e.firearm_ammunition_id = a.id
-            join firearm_cartridge car on a.firearm_cartridge_id = car.id
+            -- left joins: VR rounds have no ammunition or cartridge
+            left join firearm_model m on e.firearm_model_id = m.id
+            left join firearm_ammunition a on e.firearm_ammunition_id = a.id
+            left join firearm_cartridge car on a.firearm_cartridge_id = car.id
             join trap_round t on e.id = t.firearm_end_id
+            left join firearm_target tgt on e.firearm_target_id = tgt.id
             left join shotgun_choke c1 on t.shotgun_choke_id1 = c1.id
             left join firearm_manufacturer c1_ma on c1.firearm_manufacturer_id = c1_ma.id
             left join shotgun_choke c2 on t.shotgun_choke_id2 = c2.id
@@ -47,6 +49,7 @@ def get_trap_rounds(discipline=None):
                 "Visit Date": row[1].strftime("%Y-%m-%d") if row[1] else None,
                 "End ID": row[2],
                 "Discipline": row[3],
+                "Target": row[20],
                 "Dist (yd)": row[17],
                 "Dist (m)": row[18],
                 "Breaks": row[16],
@@ -84,6 +87,7 @@ COLUMNS = [
     {"name": "Visit Date",            "id": "Visit Date",            "type": "text"},
     {"name": "End ID",                "id": "End ID",                "type": "numeric"},
     {"name": "Discipline",            "id": "Discipline",            "type": "text"},
+    {"name": "Target",                "id": "Target",                "type": "text"},
     {"name": "Dist (yd)",             "id": "Dist (yd)",             "type": "numeric"},
     {"name": "Dist (m)",              "id": "Dist (m)",              "type": "numeric"},
     {"name": "Breaks",                "id": "Breaks",                "type": "numeric"},

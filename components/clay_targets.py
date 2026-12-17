@@ -7,7 +7,7 @@ here; that is firearm_target.simulated.
 
 # Which table holds an end's shot-by-shot record. Any target not listed keeps its
 # shots in firearm_shot.
-TRAP_TARGET_IDS = {16, 18, 19, 25, 26}               # trap_round -> trap_shot
+TRAP_TARGET_IDS = {16, 18, 19, 25, 26, 34}           # trap_round -> trap_shot
 DOUBLE_TRAP_TARGET_IDS = {22, 32}                    # double_trap_round -> double_trap_shot
 SKEET_TARGET_IDS = {21, 23, 24, 27, 28, 30, 31, 33}  # skeet_round -> skeet_shot
 
@@ -18,6 +18,7 @@ DISCIPLINE_TARGETS = [
     ("NSSA Skeet", [21, 28]),
     ("International Skeet", [23, 24, 27]),
     ("ATA Trap Doubles", [22]),
+    ("ATA Trap (VR)", [34]),
     ("NSSA Skeet (VR)", [31]),
     ("International Skeet (VR)", [30]),
     ("ATA Trap Doubles (VR)", [32]),

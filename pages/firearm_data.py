@@ -1,5 +1,5 @@
 import dash
-from dash import dcc, html, callback, Input, Output, State, ctx
+from dash import dcc, html, callback, Input, Output, State, ctx, no_update
 from dash.dash_table import DataTable
 import dash_bootstrap_components as dbc
 import pandas as pd
@@ -7,7 +7,7 @@ from sqlalchemy import text
 
 from models import Session, postgres_session
 from models.firearm import (
-    FirearmManufacturer, FirearmCartridge, FirearmAmmunition, FirearmModel,
+    FirearmManufacturer, FirearmCartridge, FirearmAmmunition, FirearmModel, FirearmTarget,
 )
 
 dash.register_page(__name__, path="/firearm-data")
@@ -42,6 +42,12 @@ def get_actions():
 def get_restrictions():
     return _options(
         "select id, restriction_type from firearm_restriction order by restriction_type"
+    )
+
+
+def get_target_types():
+    return _options(
+        "select distinct type, type from firearm_target where type is not null order by 1"
     )
 
 
@@ -114,6 +120,17 @@ def all_models():
         left join firearm_restriction r on mdl.firearm_restriction_id = r.id
         left join firearm_cartridge c on mdl.firearm_cartridge_id1 = c.id
         order by mdl.id desc
+    """)
+
+
+def all_targets():
+    return _table("""
+        select id, target_name as name, type,
+               case when simulated then 'simulated' else 'live' end as ammunition,
+               minimum_score, full_size_cm, actual_size_cm,
+               cm_x, cm_ten, cm_nine, cm_eight, cm_seven, cm_six,
+               cm_five, cm_four, cm_three, cm_two, cm_one
+        from firearm_target order by id desc
     """)
 
 
@@ -319,11 +336,70 @@ model_tab = dbc.Card(dbc.CardBody([
 ]))
 
 
+# (label, firearm_target column) for each scoring ring
+TARGET_RINGS = [
+    ("X", "cm_x"), ("10", "cm_ten"), ("9", "cm_nine"), ("8", "cm_eight"),
+    ("7", "cm_seven"), ("6", "cm_six"), ("5", "cm_five"), ("4", "cm_four"),
+    ("3", "cm_three"), ("2", "cm_two"), ("1", "cm_one"),
+]
+
+
+def _cm_col(label, id_, md=2):
+    return dbc.Col([
+        html.Label(label),
+        dbc.Input(id=id_, type="number", min=0, step="any"),
+    ], md=md)
+
+
+target_tab = dbc.Card(dbc.CardBody([
+    html.H4("Add Target", className="card-title"),
+    dbc.Row([
+        _text_col("Name *", "tg-name", "e.g. International Trap (VR)"),
+        dbc.Col([
+            html.Label("Type *"),
+            dcc.Dropdown(id="tg-type", placeholder="Select type"),
+        ], md=3),
+        dbc.Col([
+            html.Label("Minimum Score *"),
+            dbc.Input(id="tg-min-score", type="number", step=1),
+            dbc.FormText("Lowest score a shot can get; 0 for hit/miss targets."),
+        ], md=3),
+    ], className="mb-3"),
+    dbc.Row(dbc.Col([
+        html.Label("Ammunition *"),
+        dbc.RadioItems(
+            id="tg-simulated",
+            options=[
+                {"label": "Live", "value": "live"},
+                {"label": "Simulated (VR, simulator)", "value": "simulated"},
+            ],
+            inline=True,
+        ),
+        dbc.FormText("Shots at simulated targets are left out of the live shot totals."),
+    ], md=12), className="mb-3"),
+    dbc.Row([
+        _cm_col("Full Size (cm)", "tg-full-size"),
+        _cm_col("Actual Size (cm)", "tg-actual-size"),
+    ], className="mb-3"),
+    html.H6("Scoring Ring Sizes (cm)"),
+    dbc.Row(
+        [_cm_col(label, f"tg-{col}", md=1) for label, col in TARGET_RINGS],
+        className="mb-3 g-2",
+    ),
+    dbc.Button("Add Target", id="tg-add-btn", color="primary"),
+    html.Div(id="tg-alert", className="mt-3"),
+    html.Hr(),
+    html.H6("All records"),
+    html.Div(id="tg-recent"),
+]))
+
+
 layout = dbc.Container([
     dbc.Row(dbc.Col(html.H2("Firearm Data"), width=12), className="mb-2 mt-2"),
     dbc.Row(dbc.Col(html.P(
         "Add reference data used by the Firearms logging page. "
-        "Create manufacturers and cartridges first, then ammunition and models.",
+        "Create manufacturers and cartridges first, then ammunition and models. "
+        "Targets don't depend on anything else.",
         className="text-muted",
     ), width=12)),
 
@@ -332,6 +408,7 @@ layout = dbc.Container([
         dbc.Tab(cartridge_tab, label="Cartridge", tab_id="tab-cartridge"),
         dbc.Tab(ammunition_tab, label="Ammunition", tab_id="tab-ammunition"),
         dbc.Tab(model_tab, label="Model", tab_id="tab-model"),
+        dbc.Tab(target_tab, label="Target", tab_id="tab-target"),
     ], id="fd-tabs", active_tab="tab-manufacturer"),
 
     # Bumped after every successful insert so dropdowns/tables refresh.
@@ -358,6 +435,8 @@ layout = dbc.Container([
     Output("ct-recent", "children"),
     Output("am-recent", "children"),
     Output("md-recent", "children"),
+    Output("tg-type", "options"),
+    Output("tg-recent", "children"),
     Input("fd-tabs", "active_tab"),
     Input("fd-refresh", "data"),
 )
@@ -371,6 +450,7 @@ def refresh_reference(_active_tab, _refresh):
         cartridges, cartridges, cartridges,
         all_manufacturers(), all_cartridges(),
         all_ammunition(), all_models(),
+        get_target_types(), all_targets(),
     )
 
 
@@ -591,3 +671,51 @@ def add_model(_n, name, manufacturer_id, action_id, restriction_id,
     except Exception as e:
         postgres_session.rollback()
         return err(f"Error: {e}"), refresh, name
+
+
+# every field of the target form, cleared together after a successful insert
+TARGET_FIELDS = [
+    "tg-name", "tg-type", "tg-min-score", "tg-simulated", "tg-full-size", "tg-actual-size",
+    *(f"tg-{col}" for _, col in TARGET_RINGS),
+]
+
+
+@callback(
+    Output("tg-alert", "children"),
+    Output("fd-refresh", "data", allow_duplicate=True),
+    *[Output(field, "value") for field in TARGET_FIELDS],
+    Input("tg-add-btn", "n_clicks"),
+    State("fd-refresh", "data"),
+    *[State(field, "value") for field in TARGET_FIELDS],
+    prevent_initial_call=True,
+)
+def add_target(_n, refresh, name, type_, min_score, simulated, full_size, actual_size, *rings):
+    keep = [no_update] * len(TARGET_FIELDS)
+    if not _s(name):
+        return warn("Name is required."), no_update, *keep
+    if not type_:
+        return warn("Type is required."), no_update, *keep
+    if min_score in (None, ""):
+        return warn("Minimum score is required, as a whole number."), no_update, *keep
+    if simulated not in ("live", "simulated"):
+        return warn("Choose live or simulated ammunition."), no_update, *keep
+    try:
+        obj = FirearmTarget(
+            target_name=_s(name),
+            type=type_,
+            minimum_score=_i(min_score),
+            simulated=simulated == "simulated",
+            full_size_cm=_f(full_size),
+            actual_size_cm=_f(actual_size),
+            **{col: _f(value) for (_, col), value in zip(TARGET_RINGS, rings)},
+        )
+        postgres_session.add(obj)
+        postgres_session.commit()
+        return (
+            ok(f"Target #{obj.id} '{obj.target_name}' added as {simulated}."),
+            (refresh or 0) + 1,
+            *[None] * len(TARGET_FIELDS),
+        )
+    except Exception as e:
+        postgres_session.rollback()
+        return err(f"Error: {e}"), no_update, *keep
