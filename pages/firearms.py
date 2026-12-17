@@ -11,6 +11,11 @@ from models.firearm import (
     FirearmVisit, FirearmEnd, TrapRound, TrapShot,
     DoubleTrapRound, DoubleTrapShot, SkeetRound, SkeetShot, FirearmRange,
 )
+from components.clay_targets import (
+    DOUBLE_TRAP_TARGET_IDS,
+    SKEET_TARGET_IDS,
+    TRAP_TARGET_IDS,
+)
 from components.skeet_targets import (
     SHOT_CELL_STYLE,
     SHOT_HEADER_STYLE,
@@ -193,7 +198,8 @@ def get_visit_ends(visit_id):
                 e.quantity, e.shots_scored, e.distance_m,
                 t.target_name, s.name as sight, s.type as sight_type,
                 e.stance, e.supporting_hands, e.points_of_stabilisation,
-                e.remarks, e.firearm_target_id, t.type
+                e.remarks, e.firearm_target_id, t.type,
+                coalesce(t.simulated, false) as simulated
             from firearm_end e
             left join firearm_model m on m.id = e.firearm_model_id
             left join firearm_cartridge car on car.id = e.firearm_cartridge_id
@@ -223,19 +229,13 @@ def get_visit_ends(visit_id):
             "Hands": r[11],
             "Stabilisation Pts": r[12],
             "Remarks": r[13],
-            # not displayed; used to pick the shot table when the end is selected
+            # not displayed; used to pick the shot table and to count live shots
             "_target_id": r[14],
             "_target_type": r[15],
+            "_simulated": r[16],
         }
         for r in rows
     ]
-
-
-# Which table holds an end's shot-by-shot record depends on its target. Any target
-# not listed here keeps its shots in firearm_shot.
-TRAP_TARGET_IDS = {16, 18, 19, 25, 26}     # trap_round -> trap_shot
-DOUBLE_TRAP_TARGET_IDS = {22, 32}          # double_trap_round -> double_trap_shot (32 is VR)
-SKEET_TARGET_IDS = {21, 23, 24, 27, 28, 30, 31}  # skeet_round -> skeet_shot (30, 31 are VR)
 
 
 def shot_source(target_id):
@@ -488,16 +488,21 @@ def get_cartridges_data():
 
 
 # ── Stats helpers ───────────────────────────────────────────────────────────────
+# These count live ammunition only, so each one joins firearm_target and drops
+# simulated targets. Some ends have no target at all; those are live, hence the left
+# join and "is not true".
 
 def get_shots_by_model():
     try:
         session = Session()
         query = text("""
             select m.name as manufacturer, coalesce(model.short_name, model.name) as model, sum(e.quantity) as num_shots
-            from firearm_end e, firearm_model model, firearm_manufacturer m
-            where e.firearm_model_id = model.id
-            and model.firearm_manufacturer_id = m.id
-            and e.quantity is not null
+            from firearm_end e
+            join firearm_model model on model.id = e.firearm_model_id
+            join firearm_manufacturer m on m.id = model.firearm_manufacturer_id
+            left join firearm_target t on t.id = e.firearm_target_id
+            where e.quantity is not null
+            and t.simulated is not true
             group by m.name, coalesce(model.short_name, model.name)
             order by sum(e.quantity) desc
             limit 15
@@ -515,10 +520,12 @@ def get_shots_by_ammunition():
         session = Session()
         query = text("""
             select coalesce(a.short_name, a.name) as ammunition, max(m.name) as manufacturer, max(c.name) as cartridge, a.casing, a.tip, a.muzzle_velocity_fps, a.weight_grain, max(c.shot_size) as shot_size, max(c.shot_load_oz) as shot_load_oz, max(c.shot_load_g) as shot_load_g, sum(e.quantity) as num_shots
-            from firearm_end e, firearm_ammunition a, firearm_cartridge c, firearm_manufacturer m
-            where e.firearm_ammunition_id = a.id
-            and a.firearm_cartridge_id = c.id
-            and a.firearm_manufacturer_id = m.id
+            from firearm_end e
+            join firearm_ammunition a on a.id = e.firearm_ammunition_id
+            join firearm_cartridge c on c.id = a.firearm_cartridge_id
+            join firearm_manufacturer m on m.id = a.firearm_manufacturer_id
+            left join firearm_target t on t.id = e.firearm_target_id
+            where t.simulated is not true
             group by a.id
             order by sum(e.quantity) desc
         """)
@@ -573,9 +580,11 @@ def get_shots_by_cartridge():
         session = Session()
         query = text("""
             select c.name, c.shot_size, sum(e.quantity) as num_shots, c.shot_load_oz, c.shot_load_g
-            from firearm_end e, firearm_cartridge c, firearm_visit v
-            where e.firearm_cartridge_id = c.id
-            and v.id = e.firearm_visit_id
+            from firearm_end e
+            join firearm_cartridge c on c.id = e.firearm_cartridge_id
+            join firearm_visit v on v.id = e.firearm_visit_id
+            left join firearm_target t on t.id = e.firearm_target_id
+            where t.simulated is not true
             group by c.id
             order by sum(e.quantity) desc
             limit 15
@@ -1909,11 +1918,11 @@ def show_visit_ends(selected_rows, selected_columns, visits, end_rows, old_ends)
                 hidden) + no_table
     if not ends:
         return [heading, html.P("This visit has no ends.", className="text-muted")], hidden, *no_table
-    total = sum(e["Shots"] or 0 for e in ends)
+    total = sum(e["Shots"] or 0 for e in ends if not e["_simulated"])
     columns = [c for c in VISIT_END_COLUMNS if c in (selected_columns or VISIT_END_COLUMNS)]
     detail = [
         heading,
-        html.P(f"{len(ends)} end{'s' if len(ends) != 1 else ''}, {total} shots. "
+        html.P(f"{len(ends)} end{'s' if len(ends) != 1 else ''}, {total} live shots. "
                "Select an end to see its shots.", className="text-muted"),
     ]
     return (detail, shown, [{"name": c, "id": c} for c in columns], ends, kept,

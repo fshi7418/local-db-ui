@@ -5,25 +5,18 @@ import dash_bootstrap_components as dbc
 from sqlalchemy import text
 
 from models import Session
+from components.clay_targets import DISCIPLINE_TARGETS
 from components.clayshooting_nav import clayshooting_header
 
 dash.register_page(__name__, path="/clayshooting/summary", redirect_from=["/clayshooting"])
 
-# Clay discipline -> firearm_target ids. Each firearm_end on one of these targets is one round.
-DISCIPLINE_TARGETS = [
-    ("ATA Trap", [16, 18, 26]),
-    ("International Trap", [19, 25]),
-    ("NSSA Skeet", [21, 28]),
-    ("International Skeet", [23, 24, 27]),
-    ("ATA Trap Doubles", [22]),
-    ("NSSA Skeet (VR)", [31]),
-    ("International Skeet (VR)", [30]),
-    ("ATA Trap Doubles (VR)", [32]),
-]
-
 
 def get_discipline_summary(start_date, end_date):
-    """Rounds and shots per clay discipline, plus a total, for an inclusive date range."""
+    """Rounds and shots per clay discipline, plus a total, for an inclusive date range.
+
+    Live shots are ammunition fired (quantity). Simulated targets fire none, so their
+    shots come from shots_scored and are counted separately.
+    """
     try:
         session = Session()
         clauses, params = "", {}
@@ -36,8 +29,11 @@ def get_discipline_summary(start_date, end_date):
         target_ids = [i for _, ids in DISCIPLINE_TARGETS for i in ids]
         rows = session.execute(
             text(f"""
-                select e.firearm_target_id, count(*) as rounds, coalesce(sum(e.quantity), 0) as shots
+                select e.firearm_target_id, count(*) as rounds,
+                    coalesce(sum(e.quantity) filter (where not t.simulated), 0) as live_shots,
+                    coalesce(sum(e.shots_scored) filter (where t.simulated), 0) as simulated_shots
                 from firearm_end e
+                join firearm_target t on t.id = e.firearm_target_id
                 join firearm_visit v on e.firearm_visit_id = v.id
                 where e.firearm_target_id = any(:target_ids){clauses}
                 group by e.firearm_target_id
@@ -49,20 +45,13 @@ def get_discipline_summary(start_date, end_date):
         print(f"Error querying clay discipline summary: {e}")
         return []
 
-    by_target = {r[0]: (r[1], r[2]) for r in rows}
+    measures = ["Rounds", "Live Shots", "Simulated Shots"]
+    by_target = {r[0]: dict(zip(measures, r[1:])) for r in rows}
     data = []
     for name, ids in DISCIPLINE_TARGETS:
-        counts = [by_target.get(i, (0, 0)) for i in ids]
-        data.append({
-            "Discipline": name,
-            "Rounds": sum(c[0] for c in counts),
-            "Shots": sum(c[1] for c in counts),
-        })
-    total = {
-        "Discipline": "Total",
-        "Rounds": sum(d["Rounds"] for d in data),
-        "Shots": sum(d["Shots"] for d in data),
-    }
+        found = [by_target[i] for i in ids if i in by_target]
+        data.append({"Discipline": name, **{m: sum(t[m] for t in found) for m in measures}})
+    total = {"Discipline": "Total", **{m: sum(d[m] for d in data) for m in measures}}
     data.append(total)
     for row in data:
         row["% of Rounds"] = row["Rounds"] / total["Rounds"] if total["Rounds"] else 0
@@ -93,7 +82,8 @@ layout = dbc.Container(
                         {"name": "Rounds", "id": "Rounds", "type": "numeric"},
                         {"name": "% of Rounds", "id": "% of Rounds", "type": "numeric",
                          "format": {"specifier": ".1%"}},
-                        {"name": "Shots", "id": "Shots", "type": "numeric"},
+                        {"name": "Live Shots", "id": "Live Shots", "type": "numeric"},
+                        {"name": "Simulated Shots", "id": "Simulated Shots", "type": "numeric"},
                     ],
                     data=[],
                     # sorted in the callback so the Total row stays at the bottom
