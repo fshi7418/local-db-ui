@@ -443,16 +443,48 @@ def summary_text(kind, info, n_units):
 def editor_grid(kind, info, n_units, current=None):
     """Columns, row and styles of the editable grid. Cells keep `current` values
     (unsaved edits), then what is on file, then default to a break."""
-    current = current or {}
+    return entry_grid(kind, n_units, info["discipline"], info["starting_station"],
+                      current, info["targets"])
+
+
+def entry_grid(kind, n_units, discipline=None, starting_station=None, current=None, stored=None):
+    """Columns, row and styles of an editable grid of `n_units`. Each cell takes its
+    `current` value (an edit in progress), else the `stored` one, else 1 (break)."""
+    current, stored = current or {}, stored or {}
     row = {}
     for n, k in cells(kind, n_units):
         cid = cell_id(n, k)
-        row[cid] = current.get(cid, info["targets"].get((n, k), 1))
+        row[cid] = current.get(cid, stored.get((n, k), 1))
     return (
-        grid_columns(kind, n_units, info["discipline"], info["starting_station"]),
+        grid_columns(kind, n_units, discipline, starting_station),
         [row],
         miss_highlight(kind, n_units) + pair_edges(kind, n_units),
     )
+
+
+def target_rows(kind, results, discipline, starting_station):
+    """Column values for trap_target / double_trap_target rows (without the round id)."""
+    rows = []
+    for (n, k), hit in sorted(results.items()):
+        values = {"station": unit_station(discipline, starting_station, n), "broken": bool(hit)}
+        if kind == "trap":
+            values["shot_order"] = n
+        else:
+            values["pair_number"] = n
+            values["shot_order"] = k
+        rows.append(values)
+    return rows
+
+
+def station_breaks(results, discipline, starting_station):
+    """{station: breaks} from a target-by-target record; {} if stations are unknown."""
+    if not starting_station:
+        return {}
+    totals = {}
+    for (n, _k), hit in results.items():
+        st = unit_station(discipline, starting_station, n)
+        totals[st] = totals.get(st, 0) + hit
+    return totals
 
 
 def parse_cells(kind, n_units, row):
@@ -651,18 +683,8 @@ def register_callbacks(p, kind, get_rounds, all_columns, empty_text):
                 deleted = postgres_session.query(model).filter(
                     getattr(model, spec["fk"]) == round_id
                 ).delete(synchronize_session=False)
-            for (n, k), hit in results.items():
-                values = {
-                    spec["fk"]: round_id,
-                    "station": unit_station(info["discipline"], info["starting_station"], n),
-                    "broken": bool(hit),
-                }
-                if kind == "trap":
-                    values["shot_order"] = n
-                else:
-                    values["pair_number"] = n
-                    values["shot_order"] = k
-                postgres_session.add(model(**values))
+            for values in target_rows(kind, results, info["discipline"], info["starting_station"]):
+                postgres_session.add(model(**{spec["fk"]: round_id}, **values))
             postgres_session.commit()
         except Exception as e:
             postgres_session.rollback()

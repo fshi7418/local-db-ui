@@ -8,15 +8,25 @@ from datetime import datetime
 
 from models import Session, postgres_session
 from models.firearm import (
-    FirearmVisit, FirearmEnd, TrapRound, TrapShot,
-    DoubleTrapRound, DoubleTrapShot, SkeetRound, SkeetShot, FirearmRange,
+    FirearmVisit, FirearmEnd, TrapRound, TrapShot, TrapTarget,
+    DoubleTrapRound, DoubleTrapShot, DoubleTrapTarget, SkeetRound, SkeetShot, FirearmRange,
 )
 from components.clay_targets import (
     DOUBLE_TRAP_TARGET_IDS,
     SKEET_TARGET_IDS,
     TRAP_TARGET_IDS,
 )
-from components.trap_targets import get_rounds_targets, render_round
+from components.trap_targets import (
+    DEFAULT_UNITS,
+    KINDS as TRAP_KINDS,
+    MAX_UNITS,
+    entry_grid,
+    get_rounds_targets,
+    parse_cells as parse_target_cells,
+    render_round,
+    station_breaks,
+    target_rows,
+)
 from components.skeet_targets import (
     SHOT_CELL_STYLE,
     SHOT_HEADER_STYLE,
@@ -672,6 +682,7 @@ _END_FIELDS = [
     ("fe-trap-num-break", None), ("fe-trap-start-station", None),
     ("fe-trap-choke1", None), ("fe-trap-choke2", None), ("fe-trap-by-station", False),
     *[(f"fe-station-{i}", None) for i in range(1, 6)], ("fe-trap-remarks", None),
+    ("fe-trap-by-target", False), ("fe-trap-target-count", DEFAULT_UNITS),
     ("fe-is-skeet", False), ("fe-skeet-discipline", None), ("fe-skeet-sequence", None),
     ("fe-skeet-num-break", None),
     ("fe-skeet-choke1", None), ("fe-skeet-choke2", None), ("fe-skeet-low-gun-start", False),
@@ -680,6 +691,7 @@ _END_FIELDS = [
     ("fe-dt-num-break", None), ("fe-dt-start-station", None),
     ("fe-dt-choke1", None), ("fe-dt-choke2", None), ("fe-dt-by-station", False),
     *[(f"fe-dt-station-{i}", None) for i in range(1, 6)], ("fe-dt-remarks", None),
+    ("fe-dt-by-target", False), ("fe-dt-target-count", DEFAULT_UNITS),
 ]
 
 _RESET_END = tuple(blank for _, blank in _END_FIELDS)
@@ -694,6 +706,89 @@ _CLEAR_AFTER_END = {
 }
 
 _END_FIELD_OUTPUTS = [Output(fid, "value", allow_duplicate=True) for fid, _ in _END_FIELDS]
+
+
+# Trap and double trap target-by-target entry; `p` is the form's id prefix
+_TARGET_FORMS = {"trap": "trap", "dt": "double_trap"}
+
+
+def target_entry_block(p):
+    kind = _TARGET_FORMS[p]
+    units = TRAP_KINDS[kind]["units"]
+    return [
+        dbc.Row(
+            dbc.Col([
+                html.Label("Record target-by-target?"),
+                dbc.RadioItems(
+                    id=f"fe-{p}-by-target",
+                    options=[{"label": " Yes", "value": True}, {"label": " No", "value": False}],
+                    value=False,
+                    inline=True,
+                ),
+            ], md=6),
+            className="mb-2 mt-3",
+        ),
+        dbc.Collapse(
+            id=f"fe-{p}-targets-collapse",
+            is_open=False,
+            children=[
+                dbc.Row([
+                    dbc.Col([
+                        html.Label(f"Number of {units}"),
+                        dbc.Input(id=f"fe-{p}-target-count", type="number", min=1, max=MAX_UNITS,
+                                  step=1, value=DEFAULT_UNITS, debounce=True),
+                    ], width="auto"),
+                    dbc.Col(html.Small(id=f"fe-{p}-targets-hint", className="text-muted"),
+                            className="align-self-end"),
+                ], className="mb-2"),
+                DataTable(
+                    id=f"fe-{p}-targets-table",
+                    columns=[],
+                    data=[],
+                    editable=True,
+                    merge_duplicate_headers=True,
+                    style_table={"overflowX": "auto"},
+                    style_cell=SHOT_CELL_STYLE,
+                    style_header=SHOT_HEADER_STYLE,
+                ),
+            ],
+        ),
+    ]
+
+
+def _register_target_grid(p):
+    kind = _TARGET_FORMS[p]
+
+    @callback(
+        Output(f"fe-{p}-targets-collapse", "is_open"),
+        Output(f"fe-{p}-targets-hint", "children"),
+        Output(f"fe-{p}-targets-table", "columns"),
+        Output(f"fe-{p}-targets-table", "data"),
+        Output(f"fe-{p}-targets-table", "style_data_conditional"),
+        Input(f"fe-{p}-by-target", "value"),
+        Input(f"fe-{p}-target-count", "value"),
+        Input(f"fe-{p}-style", "value"),
+        Input(f"fe-{p}-start-station", "value"),
+        State(f"fe-{p}-targets-table", "data"),
+    )
+    def update_target_grid(by_target, count, style, start_station, data):
+        hint = "Every target starts at 1 (break); set misses to 0."
+        if kind == "double_trap":
+            hint += (" 1st and 2nd are the order you fired at the pair's targets, so 1 then 0 "
+                     "means you broke the first one you shot at and missed the second.")
+        if not start_station:
+            hint += " Enter a starting station to label the stations."
+        if not count or not 1 <= count <= MAX_UNITS:
+            return bool(by_target), f"Number must be 1 to {MAX_UNITS}.", no_update, no_update, no_update
+        # keep anything already entered
+        current = data[0] if data else None
+        columns, row, styles = entry_grid(kind, int(count), style, int(start_station) if start_station else None,
+                                          current)
+        return bool(by_target), hint, columns, row, styles
+
+
+for _p in _TARGET_FORMS:
+    _register_target_grid(_p)
 
 
 # ── Layout ──────────────────────────────────────────────────────────────────────
@@ -1042,6 +1137,7 @@ def layout():
                                     for i in range(1, 6)
                                 ]),
                             ),
+                            *target_entry_block("trap"),
                             dbc.Row(
                                 dbc.Col([
                                     html.Label("Remarks (optional)"),
@@ -1282,6 +1378,7 @@ def layout():
                                     for i in range(1, 6)
                                 ]),
                             ),
+                            *target_entry_block("dt"),
                             dbc.Row(
                                 dbc.Col([
                                     html.Label("Remarks (optional)"),
@@ -1627,6 +1724,8 @@ def update_skeet_shots_table(by_shot, discipline, sequence_name, current_columns
     Output("fe-ends-table", "children"),
     *_END_FIELD_OUTPUTS,
     Output("fe-skeet-shots-table", "data", allow_duplicate=True),
+    Output("fe-trap-targets-table", "data", allow_duplicate=True),
+    Output("fe-dt-targets-table", "data", allow_duplicate=True),
     Input("fe-add-btn", "n_clicks"),
     State("fv-visit-id-store", "data"),
     State("fe-model", "value"),
@@ -1658,6 +1757,8 @@ def update_skeet_shots_table(by_shot, discipline, sequence_name, current_columns
     State("fe-station-4", "value"),
     State("fe-station-5", "value"),
     State("fe-trap-remarks", "value"),
+    State("fe-trap-by-target", "value"),
+    State("fe-trap-target-count", "value"),
     State("fe-is-skeet", "value"),
     State("fe-skeet-discipline", "value"),
     State("fe-skeet-sequence", "value"),
@@ -1682,7 +1783,11 @@ def update_skeet_shots_table(by_shot, discipline, sequence_name, current_columns
     State("fe-dt-station-4", "value"),
     State("fe-dt-station-5", "value"),
     State("fe-dt-remarks", "value"),
+    State("fe-dt-by-target", "value"),
+    State("fe-dt-target-count", "value"),
     State("fe-skeet-shots-table", "data"),
+    State("fe-trap-targets-table", "data"),
+    State("fe-dt-targets-table", "data"),
     State("fe-ends-store", "data"),
     prevent_initial_call=True,
 )
@@ -1694,13 +1799,13 @@ def add_end(
     sight_id, stance, remarks,
     is_trap, trap_dist_unit, trap_distance, trap_style,
     trap_num_break, trap_start_station, trap_choke1, trap_choke2, trap_by_station,
-    s1, s2, s3, s4, s5, trap_remarks,
+    s1, s2, s3, s4, s5, trap_remarks, trap_by_target, trap_target_count,
     is_skeet, skeet_discipline, skeet_sequence, skeet_num_break, skeet_choke1, skeet_choke2, skeet_low_gun_start,
     skeet_remarks, skeet_by_shot,
     is_double_trap, dt_dist_unit, dt_distance, dt_style,
     dt_num_break, dt_start_station, dt_choke1, dt_choke2, dt_by_station,
-    dt1, dt2, dt3, dt4, dt5, dt_remarks,
-    skeet_shots_data,
+    dt1, dt2, dt3, dt4, dt5, dt_remarks, dt_by_target, dt_target_count,
+    skeet_shots_data, trap_targets_data, dt_targets_data,
     ends_store,
 ):
     ends_store = ends_store or []
@@ -1710,7 +1815,7 @@ def add_end(
             dbc.Alert(msg, color="warning"),
             ends_store,
             render_ends_table(ends_store),
-        ) + _KEEP_END + (no_update,)
+        ) + _KEEP_END + (no_update,) * 3
 
     if not visit_id:
         return warn("No visit created yet.")
@@ -1735,6 +1840,45 @@ def add_end(
                 f"has {sum(skeet_results)}. Correct one of them, or clear Num Breaks."
             )
         skeet_num_break = sum(skeet_results)
+
+    def read_targets(kind, label, by_target, count, data, num_break, start_station, style, by_station, tallies):
+        """(results, num_break, error) for a trap or double trap target-by-target record."""
+        if not by_target:
+            return None, num_break, None
+        units = TRAP_KINDS[kind]["units"]
+        if not count or not 1 <= int(count) <= MAX_UNITS or not data:
+            return None, num_break, f"{label}: number of {units} must be 1 to {MAX_UNITS}."
+        results, bad = parse_target_cells(kind, int(count), data[0])
+        if bad:
+            return None, num_break, (f"{label}: every target must be 1 (break) or 0 (miss). "
+                                     f"Check: " + ", ".join(bad))
+        total = sum(results.values())
+        if num_break is not None and int(num_break) != total:
+            return None, num_break, (f"{label}: Num Breaks is {int(num_break)} but the target-by-target "
+                                     f"record has {total}. Correct one of them, or clear Num Breaks.")
+        if by_station and start_station:
+            derived = station_breaks(results, style, int(start_station))
+            entered = {st: int(b) for st, b in enumerate(tallies, start=1) if b is not None}
+            off = [f"station {st}: {b} entered, {derived.get(st, 0)} from targets"
+                   for st, b in entered.items() if b != derived.get(st, 0)]
+            if off:
+                return None, num_break, (f"{label}: breaks by station disagree with the "
+                                         f"target-by-target record ({'; '.join(off)}).")
+        return results, total, None
+
+    trap_results = dt_results = None
+    if is_trap:
+        trap_results, trap_num_break, error = read_targets(
+            "trap", "Trap", trap_by_target, trap_target_count, trap_targets_data, trap_num_break,
+            trap_start_station, trap_style, trap_by_station, [s1, s2, s3, s4, s5])
+        if error:
+            return warn(error)
+    if is_double_trap:
+        dt_results, dt_num_break, error = read_targets(
+            "double_trap", "Double trap", dt_by_target, dt_target_count, dt_targets_data, dt_num_break,
+            dt_start_station, dt_style, dt_by_station, [dt1, dt2, dt3, dt4, dt5])
+        if error:
+            return warn(error)
 
     try:
         distance_m = None
@@ -1800,6 +1944,11 @@ def add_end(
                             num_break=int(breaks),
                         ))
 
+            if trap_results is not None:
+                start = int(trap_start_station) if trap_start_station else None
+                for values in target_rows("trap", trap_results, trap_style, start):
+                    postgres_session.add(TrapTarget(trap_round_id=trap_obj.id, **values))
+
         if is_skeet:
             skeet_obj = SkeetRound(
                 firearm_end_id=end_obj.id,
@@ -1852,6 +2001,11 @@ def add_end(
                             num_break=int(breaks),
                         ))
 
+            if dt_results is not None:
+                start = int(dt_start_station) if dt_start_station else None
+                for values in target_rows("double_trap", dt_results, dt_style, start):
+                    postgres_session.add(DoubleTrapTarget(double_trap_round_id=dt_obj.id, **values))
+
         postgres_session.commit()
 
         new_row = {
@@ -1870,11 +2024,15 @@ def add_end(
         )
         # the shot-by-shot record belongs to this end, so the next one starts fresh
         next_shots = [blank_shot_row(skeet_sequence_targets)] if skeet_sequence_targets else no_update
+        next_trap = ([{k: 1 for k in trap_targets_data[0]}]
+                     if trap_results is not None else no_update)
+        next_dt = ([{k: 1 for k in dt_targets_data[0]}]
+                   if dt_results is not None else no_update)
         return (
             dbc.Alert(f"End #{end_obj.id} added.", color="success", dismissable=True),
             new_store,
             render_ends_table(new_store),
-        ) + carried + (next_shots,)
+        ) + carried + (next_shots, next_trap, next_dt)
 
     except Exception as e:
         postgres_session.rollback()
@@ -1882,7 +2040,7 @@ def add_end(
             dbc.Alert(f"Error adding end: {e}", color="danger", dismissable=True),
             ends_store,
             render_ends_table(ends_store),
-        ) + _KEEP_END + (no_update,)
+        ) + _KEEP_END + (no_update,) * 3
 
 
 # ── Existing stat callbacks ──────────────────────────────────────────────────────
