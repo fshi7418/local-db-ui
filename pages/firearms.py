@@ -18,11 +18,14 @@ from components.clay_targets import (
 )
 from components.trap_targets import (
     DEFAULT_UNITS,
+    HOW_TO as TARGET_HOW_TO,
     KINDS as TRAP_KINDS,
     MAX_UNITS,
     entry_grid,
     get_rounds_targets,
     parse_cells as parse_target_cells,
+    editor_table as target_editor_table,
+    register_toggle as register_target_toggle,
     render_round,
     station_breaks,
     target_rows,
@@ -741,16 +744,7 @@ def target_entry_block(p):
                     dbc.Col(html.Small(id=f"fe-{p}-targets-hint", className="text-muted"),
                             className="align-self-end"),
                 ], className="mb-2"),
-                DataTable(
-                    id=f"fe-{p}-targets-table",
-                    columns=[],
-                    data=[],
-                    editable=True,
-                    merge_duplicate_headers=True,
-                    style_table={"overflowX": "auto"},
-                    style_cell=SHOT_CELL_STYLE,
-                    style_header=SHOT_HEADER_STYLE,
-                ),
+                target_editor_table(f"fe-{p}-targets-table", kind),
             ],
         ),
     ]
@@ -765,6 +759,7 @@ def _register_target_grid(p):
         Output(f"fe-{p}-targets-table", "columns"),
         Output(f"fe-{p}-targets-table", "data"),
         Output(f"fe-{p}-targets-table", "style_data_conditional"),
+        Output(f"fe-{p}-targets-table", "style_cell_conditional"),
         Input(f"fe-{p}-by-target", "value"),
         Input(f"fe-{p}-target-count", "value"),
         Input(f"fe-{p}-style", "value"),
@@ -772,19 +767,17 @@ def _register_target_grid(p):
         State(f"fe-{p}-targets-table", "data"),
     )
     def update_target_grid(by_target, count, style, start_station, data):
-        hint = "Every target starts at 1 (break); set misses to 0."
-        if kind == "double_trap":
-            hint += (" 1st and 2nd are the order you fired at the pair's targets, so 1 then 0 "
-                     "means you broke the first one you shot at and missed the second.")
+        hint = "Every target starts as a break. " + TARGET_HOW_TO[kind]
         if not start_station:
             hint += " Enter a starting station to label the stations."
         if not count or not 1 <= count <= MAX_UNITS:
-            return bool(by_target), f"Number must be 1 to {MAX_UNITS}.", no_update, no_update, no_update
+            return (bool(by_target), f"Number must be 1 to {MAX_UNITS}.") + (no_update,) * 4
         # keep anything already entered
-        current = data[0] if data else None
-        columns, row, styles = entry_grid(kind, int(count), style, int(start_station) if start_station else None,
-                                          current)
-        return bool(by_target), hint, columns, row, styles
+        columns, rows, styles, cell_cond = entry_grid(
+            kind, int(count), style, int(start_station) if start_station else None, data)
+        return bool(by_target), hint, columns, rows, styles, cell_cond
+
+    register_target_toggle(f"fe-{p}-targets-table", kind)
 
 
 for _p in _TARGET_FORMS:
@@ -1848,9 +1841,9 @@ def add_end(
         units = TRAP_KINDS[kind]["units"]
         if not count or not 1 <= int(count) <= MAX_UNITS or not data:
             return None, num_break, f"{label}: number of {units} must be 1 to {MAX_UNITS}."
-        results, bad = parse_target_cells(kind, int(count), data[0])
+        results, bad = parse_target_cells(kind, int(count), data)
         if bad:
-            return None, num_break, (f"{label}: every target must be 1 (break) or 0 (miss). "
+            return None, num_break, (f"{label}: every target must be a break or a miss. "
                                      f"Check: " + ", ".join(bad))
         total = sum(results.values())
         if num_break is not None and int(num_break) != total:
@@ -2024,9 +2017,10 @@ def add_end(
         )
         # the shot-by-shot record belongs to this end, so the next one starts fresh
         next_shots = [blank_shot_row(skeet_sequence_targets)] if skeet_sequence_targets else no_update
-        next_trap = ([{k: 1 for k in trap_targets_data[0]}]
+        # the grids belong to this end, so the next one starts with every target a break
+        next_trap = (entry_grid("trap", int(trap_target_count))[1]
                      if trap_results is not None else no_update)
-        next_dt = ([{k: 1 for k in dt_targets_data[0]}]
+        next_dt = (entry_grid("double_trap", int(dt_target_count))[1]
                    if dt_results is not None else no_update)
         return (
             dbc.Alert(f"End #{end_obj.id} added.", color="success", dismissable=True),

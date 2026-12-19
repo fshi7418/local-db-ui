@@ -76,14 +76,69 @@ def unit_station(discipline, starting_station, n):
     return (starting_station - 1 + (n - 1) // per_station) % NUM_STATIONS + 1
 
 
-def cell_id(n, k=1):
-    return f"u{n}-{k}"
-
-
 def cells(kind, n_units):
     """Every (unit, shot order) of a round, in shooting order."""
     per_unit = KINDS[kind]["per_unit"]
     return [(n, k) for n in range(1, n_units + 1) for k in range(1, per_unit + 1)]
+
+
+# How a round is laid out in a DataTable:
+#   trap         one row, one column per target, cells 1 (break) / 0 (miss)
+#   double trap  one column per pair and two rows: the 1st shot of every pair on
+#                top, the 2nd below; cells are a filled square (break) or an
+#                empty one (miss), toggled by clicking
+HIT, MISS = "■", "□"
+ORDER_COL = "order"
+
+# double trap cells are just the squares: no borders, no padding
+DT_CELL_STYLE = {
+    "textAlign": "center",
+    "padding": "0",
+    "minWidth": "16px",
+    "width": "16px",
+    "maxWidth": "16px",
+    "fontSize": "18px",
+    "lineHeight": "20px",
+    "border": "none",
+    "backgroundColor": "transparent",
+}
+DT_EDIT_CELL_STYLE = {**DT_CELL_STYLE, "cursor": "pointer"}
+DT_HEADER_STYLE = {
+    "backgroundColor": "white",
+    "fontWeight": "bold",
+    "fontSize": "12px",
+    "border": "none",
+    "padding": "2px 0",
+    "textAlign": "center",
+    "whiteSpace": "normal",
+}
+ORDER_COL_STYLE = {"fontSize": "11px", "color": "#888", "minWidth": "28px", "width": "28px",
+                   "maxWidth": "28px", "textAlign": "right", "paddingRight": "6px"}
+# a gap, not a line, between stations
+STATION_EDGE = "10px solid white"
+
+
+def cell_style(kind, editable=False):
+    if kind == "trap":
+        return SHOT_CELL_STYLE
+    return DT_EDIT_CELL_STYLE if editable else DT_CELL_STYLE
+
+
+def header_style(kind):
+    return SHOT_HEADER_STYLE if kind == "trap" else DT_HEADER_STYLE
+
+
+def cell_id(n):
+    """Column id of unit n: a trap target, or a double trap pair (both its rows)."""
+    return f"u{n}"
+
+
+def _symbol(value):
+    return "" if value is None else (HIT if value else MISS)
+
+
+def unit_stations(discipline, starting_station, n_units):
+    return [unit_station(discipline, starting_station, n) for n in range(1, n_units + 1)]
 
 
 def grid_columns(kind, n_units, discipline=None, starting_station=None):
@@ -91,32 +146,75 @@ def grid_columns(kind, n_units, discipline=None, starting_station=None):
 
     Station headers are only shown when the station of every unit is known.
     """
-    show_station = starting_station is not None
+    stations = unit_stations(discipline, starting_station, n_units)
+    per_target = (discipline or "").strip().lower() == "international"
     columns = []
-    for n, k in cells(kind, n_units):
+    if kind == "double_trap":
+        columns.append({"name": [""], "id": ORDER_COL})
+    for n, st in zip(range(1, n_units + 1), stations):
+        # international moves station every target: a single column only fits the number
+        header = "" if st is None else (str(st) if per_target else f"Station {st}")
         if kind == "trap":
-            name = [str(n)]
+            name = [header, str(n)] if st is not None else [str(n)]
+            columns.append({"name": name, "id": cell_id(n), "type": "numeric"})
         else:
-            name = [f"Pair {n}", ORDER_LABELS[k]]
-        if show_station:
-            name = [f"Station {unit_station(discipline, starting_station, n)}"] + name
-        columns.append({"name": name, "id": cell_id(n, k), "type": "numeric"})
+            columns.append({"name": [header], "id": cell_id(n)})
     return columns
 
 
-def miss_highlight(kind, n_units):
+def grid_rows(kind, n_units, values):
+    """Table rows for {(unit, order): 1/0}; cells with no value are blank."""
+    if kind == "trap":
+        return [{cell_id(n): ("" if values.get((n, 1)) is None else values[(n, 1)])
+                 for n in range(1, n_units + 1)}]
     return [
-        {"if": {"filter_query": f"{{{cell_id(n, k)}}} = 0", "column_id": cell_id(n, k)}, **MISS_STYLE}
-        for n, k in cells(kind, n_units)
+        {ORDER_COL: ORDER_LABELS[k],
+         **{cell_id(n): _symbol(values.get((n, k))) for n in range(1, n_units + 1)}}
+        for k in (1, 2)
     ]
 
 
-def pair_edges(kind, n_units):
-    """A divider between double trap pairs, so the two shots of a pair read together."""
-    if kind != "double_trap":
-        return []
-    return [{"if": {"column_id": cell_id(n, 1)}, "borderLeft": "2px solid #999"}
-            for n in range(2, n_units + 1)]
+def read_grid(kind, n_units, rows):
+    """{(unit, order): raw cell value} from table rows, the inverse of grid_rows."""
+    rows = rows or []
+    raw = {}
+    for n, k in cells(kind, n_units):
+        row = rows[k - 1] if len(rows) >= k else {}
+        value = row.get(cell_id(n))
+        if kind == "double_trap":
+            value = {HIT: 1, MISS: 0}.get(value, value)
+        raw[(n, k)] = value
+    return raw
+
+
+def grid_styles(kind, n_units, discipline=None, starting_station=None):
+    """(style_data_conditional, style_cell_conditional) for a round's grid."""
+    if kind == "trap":
+        misses = [
+            {"if": {"filter_query": f"{{{cell_id(n)}}} = 0", "column_id": cell_id(n)}, **MISS_STYLE}
+            for n in range(1, n_units + 1)
+        ]
+        return misses, []
+    # a divider wherever the station changes; with no stations, every five pairs
+    stations = unit_stations(discipline, starting_station, n_units)
+    edges = [
+        {"if": {"column_id": cell_id(n)}, "borderLeft": STATION_EDGE}
+        for n in range(2, n_units + 1)
+        if (stations[n - 1] != stations[n - 2] if starting_station else (n - 1) % NUM_STATIONS == 0)
+    ]
+    return [], [{"if": {"column_id": ORDER_COL}, **ORDER_COL_STYLE}] + edges
+
+
+def toggle_cell(kind, rows, active_cell):
+    """Rows with the clicked double trap square flipped, or None if nothing to flip."""
+    if kind != "double_trap" or not active_cell or not rows:
+        return None
+    col, r = active_cell.get("column_id"), active_cell.get("row")
+    if col == ORDER_COL or r is None or r >= len(rows) or col not in rows[r]:
+        return None
+    rows = [dict(row) for row in rows]
+    rows[r][col] = MISS if rows[r][col] == HIT else HIT
+    return rows
 
 
 # ── Database ────────────────────────────────────────────────────────────────────
@@ -240,16 +338,17 @@ def format_outcomes(outcomes):
 def render_round(kind, targets, discipline=None, starting_station=None):
     """Read-only grid for one round (used on the Firearms page)."""
     n_units = units_on_file(targets)
-    row = {cell_id(n, k): targets.get((n, k), "") for n, k in cells(kind, n_units)}
+    data_style, cell_cond = grid_styles(kind, n_units, discipline, starting_station)
     return html.Div([
         DataTable(
             columns=grid_columns(kind, n_units, discipline, starting_station),
-            data=[row],
+            data=grid_rows(kind, n_units, targets),
             merge_duplicate_headers=True,
             style_table={"overflowX": "auto"},
-            style_cell=SHOT_CELL_STYLE,
-            style_header=SHOT_HEADER_STYLE,
-            style_data_conditional=miss_highlight(kind, n_units) + pair_edges(kind, n_units),
+            style_cell=cell_style(kind),
+            style_cell_conditional=cell_cond,
+            style_header=header_style(kind),
+            style_data_conditional=data_style,
         ),
         html.Small(summarize(kind, targets, n_units, discipline, starting_station),
                    className="text-muted"),
@@ -257,46 +356,76 @@ def render_round(kind, targets, discipline=None, starting_station=None):
 
 
 def render_multi_rounds(kind, rounds, targets):
-    """Read-only grid for several rounds, one row per round, in the given order.
+    """Read-only grid for several rounds, in the given order: one row per trap
+    round, two (1st and 2nd shots) per double trap round.
 
-    Columns are by position in the round, not station: rounds start at different
-    stations.
+    Columns are by position in the round. Stations are shown only when every
+    round started at the same station and has the same discipline.
     """
     n_units = max([units_on_file(targets.get(r["ID"], {})) for r in rounds] + [1])
     all_cells = cells(kind, n_units)
+    rows_per_round = KINDS[kind]["per_unit"]
     hits_per_col = {c: 0 for c in all_cells}
     recorded_per_col = {c: 0 for c in all_cells}
     data, style = [], []
     for i, r in enumerate(rounds):
         stored = targets.get(r["ID"], {})
-        row = {"Round": r["ID"], "Date": r.get("Visit Date"), "Breaks": r.get("Breaks")}
+        rows = grid_rows(kind, n_units, stored)
         for c in all_cells:
-            value = stored.get(c)
-            row[cell_id(*c)] = "" if value is None else value
-            if value is not None:
+            if stored.get(c) is not None:
                 recorded_per_col[c] += 1
-                hits_per_col[c] += value
+                hits_per_col[c] += stored[c]
         hits = sum(stored.values())
-        row["Recorded"] = f"{hits}/{len(stored)}" if stored else "none"
+        first = len(data)
+        rows[0].update({"Round": r["ID"], "Date": r.get("Visit Date"), "Breaks": r.get("Breaks"),
+                        "Recorded": f"{hits}/{len(stored)}" if stored else "none"})
         if stored and r.get("Breaks") is not None and hits != r["Breaks"]:
-            style.append({"if": {"row_index": i, "column_id": "Recorded"}, **MISMATCH_STYLE})
-        data.append(row)
+            style.append({"if": {"row_index": first, "column_id": "Recorded"}, **MISMATCH_STYLE})
+        if rows_per_round > 1 and i % 2:
+            # shade every other double trap round so its two rows read together
+            style += [{"if": {"row_index": first + j}, "backgroundColor": "rgb(246, 246, 246)"}
+                      for j in range(rows_per_round)]
+        data += rows
 
-    total = {"Round": "Total", "Date": "", "Breaks": sum(r.get("Breaks") or 0 for r in rounds)}
-    for c in all_cells:
-        total[cell_id(*c)] = f"{hits_per_col[c]}/{recorded_per_col[c]}" if recorded_per_col[c] else ""
-    all_hits, all_recorded = sum(hits_per_col.values()), sum(recorded_per_col.values())
-    total["Recorded"] = f"{all_hits}/{all_recorded}" if all_recorded else "none"
-    data.append(total)
-    style.append({"if": {"row_index": len(data) - 1}, **TOTAL_STYLE})
+    tooltips = [{} for _ in data]
+    for k in range(1, rows_per_round + 1):
+        fractions = {cell_id(n): f"{hits_per_col[(n, k)]}/{recorded_per_col[(n, k)]}"
+                     for n in range(1, n_units + 1) if recorded_per_col[(n, k)]}
+        if kind == "trap":
+            total = dict(fractions)
+            tooltips.append({})
+        else:
+            # a fraction does not fit under a square: show breaks, hover for the fraction
+            total = {cell_id(n): hits_per_col[(n, k)] for n in range(1, n_units + 1)
+                     if recorded_per_col[(n, k)]}
+            total[ORDER_COL] = ORDER_LABELS[k]
+            tooltips.append({c: f"{ORDER_LABELS[k]} shot: {f} broken" for c, f in fractions.items()})
+        if k == 1:
+            all_hits, all_recorded = sum(hits_per_col.values()), sum(recorded_per_col.values())
+            total.update({"Round": "Total", "Date": "",
+                          "Breaks": sum(r.get("Breaks") or 0 for r in rounds),
+                          "Recorded": f"{all_hits}/{all_recorded}" if all_recorded else "none"})
+        data.append(total)
+        style.append({"if": {"row_index": len(data) - 1}, **TOTAL_STYLE,
+                      **({"fontSize": "11px", "backgroundColor": "transparent"}
+                         if kind == "double_trap" else {})})
 
-    depth = 1 if kind == "trap" else 2
+    starts = {(r.get("Start Station"), r.get("Discipline")) for r in rounds}
+    start, discipline = next(iter(starts)) if len(starts) == 1 else (None, None)
+    columns = grid_columns(kind, n_units, discipline, start)
+    data_style, cell_cond = grid_styles(kind, n_units, discipline, start)
+    depth = len(columns[-1]["name"])
     info_columns = [{"name": [name] * depth, "id": name} for name in ("Round", "Date", "Breaks", "Recorded")]
+    if kind == "double_trap":
+        columns[0]["name"] = [""] * depth
     notes = [
         "Columns are by position in the round. Blank cells have no target recorded. "
         "Recorded = breaks / targets on file; it is highlighted when it differs from "
-        "the round's Breaks. The Total row counts breaks per position."
+        "the round's Breaks. The Total rows count breaks per position"
+        + ("; hover over one for breaks out of rounds recorded." if kind == "double_trap" else ".")
     ]
+    if kind == "double_trap":
+        notes.insert(0, f"{HIT} break, {MISS} miss; the top row is the 1st shot of each pair.")
     if kind == "double_trap":
         outcomes = None
         for r in rounds:
@@ -305,17 +434,28 @@ def render_multi_rounds(kind, rounds, targets):
             notes.append(f"Across these rounds, {format_outcomes(outcomes)}.")
     return [
         DataTable(
-            columns=info_columns + grid_columns(kind, n_units),
+            columns=info_columns + columns,
             data=data,
             merge_duplicate_headers=True,
             style_table={"overflowX": "auto"},
-            style_cell=SHOT_CELL_STYLE,
+            style_cell=cell_style(kind),
             style_cell_conditional=[
-                {"if": {"column_id": c}, "minWidth": "90px", "width": "90px", "maxWidth": "90px"}
+                {"if": {"column_id": c}, "minWidth": "90px", "width": "90px", "maxWidth": "90px",
+                 "fontSize": "14px"}
                 for c in ("Date", "Recorded")
-            ],
-            style_header=SHOT_HEADER_STYLE,
-            style_data_conditional=miss_highlight(kind, n_units) + pair_edges(kind, n_units) + style,
+            ] + [
+                {"if": {"column_id": c}, "minWidth": "56px", "width": "56px", "maxWidth": "56px",
+                 "fontSize": "14px"}
+                for c in ("Round", "Breaks")
+            ] + [
+                {"if": {"column_id": c}, "padding": "0 6px", "textAlign": "left"}
+                for c in ("Round", "Date", "Breaks", "Recorded") if kind == "double_trap"
+            ] + cell_cond,
+            style_header=header_style(kind),
+            style_data_conditional=data_style + style,
+            tooltip_data=tooltips,
+            tooltip_delay=0,
+            tooltip_duration=None,
         ),
         html.Small(" ".join(notes), className="text-muted"),
     ]
@@ -365,12 +505,7 @@ def targets_section(p, kind):
     """The target grid. Its components stay in the layout because the save callback
     reads them as State."""
     spec = KINDS[kind]
-    if kind == "trap":
-        how = "Enter 1 for a break and 0 for a miss."
-    else:
-        how = ("Enter 1 for a break and 0 for a miss. 1st and 2nd are the order you fired "
-               "at the pair's two targets, so 1 then 0 means you broke the first target "
-               "you shot at and missed the second.")
+    how = HOW_TO[kind]
     return [
         dcc.Store(id=f"{p}-round-store"),
         dcc.Store(id=f"{p}-shown-rounds"),
@@ -392,16 +527,7 @@ def targets_section(p, kind):
                             ],
                             className="mb-2",
                         ),
-                        DataTable(
-                            id=f"{p}-targets-table",
-                            columns=[],
-                            data=[],
-                            editable=True,
-                            merge_duplicate_headers=True,
-                            style_table={"overflowX": "auto"},
-                            style_cell=SHOT_CELL_STYLE,
-                            style_header=SHOT_HEADER_STYLE,
-                        ),
+                        editor_table(f"{p}-targets-table", kind),
                         html.Small(id=f"{p}-targets-summary", className="text-muted"),
                         html.Div(
                             dbc.Checklist(
@@ -440,26 +566,50 @@ def summary_text(kind, info, n_units):
     return text_
 
 
+HOW_TO = {
+    "trap": "Enter 1 for a break and 0 for a miss.",
+    "double_trap": (f"Click a square to switch it between {HIT} break and {MISS} miss. The top "
+                    "row is the target you fired at first in each pair, the bottom row the second."),
+}
+
+
+def editor_table(table_id, kind):
+    """An empty editable grid; callbacks fill in its columns, data and styles.
+    Trap cells are typed into; double trap squares are clicked (see toggle_cell)."""
+    return DataTable(
+        id=table_id,
+        columns=[],
+        data=[],
+        editable=kind == "trap",
+        merge_duplicate_headers=True,
+        style_table={"overflowX": "auto"},
+        style_cell=cell_style(kind, editable=True),
+        style_header=header_style(kind),
+        # no highlight on the clicked square; the click only flips it
+        css=[{"selector": "td.cell--selected, td.focused",
+              "rule": "background-color: inherit !important; box-shadow: none !important;"}],
+    )
+
+
 def editor_grid(kind, info, n_units, current=None):
-    """Columns, row and styles of the editable grid. Cells keep `current` values
-    (unsaved edits), then what is on file, then default to a break."""
+    """Grid for a stored round: unsaved edits, then what is on file, then breaks."""
     return entry_grid(kind, n_units, info["discipline"], info["starting_station"],
                       current, info["targets"])
 
 
 def entry_grid(kind, n_units, discipline=None, starting_station=None, current=None, stored=None):
-    """Columns, row and styles of an editable grid of `n_units`. Each cell takes its
-    `current` value (an edit in progress), else the `stored` one, else 1 (break)."""
-    current, stored = current or {}, stored or {}
-    row = {}
-    for n, k in cells(kind, n_units):
-        cid = cell_id(n, k)
-        row[cid] = current.get(cid, stored.get((n, k), 1))
-    return (
-        grid_columns(kind, n_units, discipline, starting_station),
-        [row],
-        miss_highlight(kind, n_units) + pair_edges(kind, n_units),
-    )
+    """(columns, rows, style_data_conditional, style_cell_conditional) of an editable
+    grid of `n_units`. Each cell takes its value from the `current` table rows (an
+    edit in progress), else `stored` {(unit, order): 1/0}, else 1 (break)."""
+    stored = stored or {}
+    edits = {c: v for c, v in read_grid(kind, n_units, current).items() if v not in (None, "")}
+    values = {c: edits.get(c, stored.get(c, 1)) for c in cells(kind, n_units)}
+    if kind == "trap":
+        rows = [{cell_id(n): values[(n, 1)] for n in range(1, n_units + 1)}]
+    else:
+        rows = grid_rows(kind, n_units, values)
+    data_style, cell_cond = grid_styles(kind, n_units, discipline, starting_station)
+    return grid_columns(kind, n_units, discipline, starting_station), rows, data_style, cell_cond
 
 
 def target_rows(kind, results, discipline, starting_station):
@@ -487,24 +637,44 @@ def station_breaks(results, discipline, starting_station):
     return totals
 
 
-def parse_cells(kind, n_units, row):
-    """Read the grid into {(unit, order): 0/1}; `bad` lists cells that are not 0 or 1."""
+def parse_cells(kind, n_units, rows):
+    """Read the grid rows into {(unit, order): 0/1}; `bad` lists cells that are not
+    a break or a miss."""
     results, bad = {}, []
-    for n, k in cells(kind, n_units):
-        label = f"{n}" if kind == "trap" else f"pair {n} {ORDER_LABELS[k]}"
+    for (n, k), value in read_grid(kind, n_units, rows).items():
         try:
-            value = int(row.get(cell_id(n, k)))
+            value = int(value)
         except (TypeError, ValueError):
-            bad.append(label)
-            continue
+            value = None
         if value not in (0, 1):
-            bad.append(label)
+            bad.append(f"{n}" if kind == "trap" else f"pair {n} {ORDER_LABELS[k]}")
             continue
         results[(n, k)] = value
     return results, bad
 
 
 # ── Callbacks ───────────────────────────────────────────────────────────────────
+
+def register_toggle(table_id, kind):
+    """Clicking a double trap square flips it between break and miss."""
+    if kind != "double_trap":
+        return
+
+    @callback(
+        Output(table_id, "data", allow_duplicate=True),
+        Output(table_id, "active_cell"),
+        Output(table_id, "selected_cells"),
+        Input(table_id, "active_cell"),
+        State(table_id, "data"),
+        prevent_initial_call=True,
+    )
+    def toggle_square(active_cell, data):
+        rows = toggle_cell(kind, data, active_cell)
+        if rows is None:
+            return no_update, None, []
+        # clear the active cell so a second click on the same square fires again
+        return rows, None, []
+
 
 def register_callbacks(p, kind, get_rounds, all_columns, empty_text):
     """Wire up a Trap or Double Trap page. `get_rounds(discipline)` returns the
@@ -567,13 +737,14 @@ def register_callbacks(p, kind, get_rounds, all_columns, empty_text):
         Output(f"{p}-save-result", "children"),
         Output(f"{p}-multi-targets", "children"),
         Output(f"{p}-shown-rounds", "data"),
+        Output(f"{p}-targets-table", "style_cell_conditional"),
         Input(f"{p}-rounds-table", "selected_rows"),
         Input(f"{p}-rounds-table", "derived_virtual_indices"),
         State(f"{p}-rounds-table", "data"),
         State(f"{p}-shown-rounds", "data"),
     )
     def load_targets(selected_rows, virtual_indices, table_data, shown):
-        hidden = (HIDDEN, "", None, HIDDEN, None, [], [], [], "", HIDDEN, [], None, None, None, [])
+        hidden = (HIDDEN, "", None, HIDDEN, None, [], [], [], "", HIDDEN, [], None, None, None, [], [])
         if not selected_rows or not table_data:
             return hidden
         # selected rounds in the order the table shows them; rounds hidden by a
@@ -587,7 +758,7 @@ def register_callbacks(p, kind, get_rounds, all_columns, empty_text):
         # re-sorting or re-filtering without changing what is shown keeps the grid,
         # including unsaved edits
         if ids == shown:
-            return (no_update,) * 15
+            return (no_update,) * 16
 
         if len(rounds) > 1:
             targets = get_rounds_targets(kind, ids)
@@ -597,7 +768,7 @@ def register_callbacks(p, kind, get_rounds, all_columns, empty_text):
             else:
                 multi = render_multi_rounds(kind, rounds, targets)
             message = html.P("Select a single round to edit its targets.", className="text-muted small")
-            return (SHOWN, header, message, HIDDEN, None, [], [], [], "", HIDDEN, [], None, None, multi, ids)
+            return (SHOWN, header, message, HIDDEN, None, [], [], [], "", HIDDEN, [], None, None, multi, ids, [])
 
         info = get_round_info(kind, ids[0])
         if info is None:
@@ -611,17 +782,18 @@ def register_callbacks(p, kind, get_rounds, all_columns, empty_text):
             message = html.P("This round has no starting station, so targets are not "
                              "assigned to stations.", className="text-muted small")
         n_units = default_units(kind, info)
-        columns, data, style = editor_grid(kind, info, n_units)
+        columns, data, style, cell_cond = editor_grid(kind, info, n_units)
         store = {"round_id": info["id"]}
         return (SHOWN, header, message, SHOWN, n_units, columns, data, style,
                 summary_text(kind, info, n_units), SHOWN if info["targets"] else HIDDEN, [],
-                store, None, None, ids)
+                store, None, None, ids, cell_cond)
 
     @callback(
         Output(f"{p}-targets-table", "columns", allow_duplicate=True),
         Output(f"{p}-targets-table", "data", allow_duplicate=True),
         Output(f"{p}-targets-table", "style_data_conditional", allow_duplicate=True),
         Output(f"{p}-targets-summary", "children", allow_duplicate=True),
+        Output(f"{p}-targets-table", "style_cell_conditional", allow_duplicate=True),
         Input(f"{p}-unit-count", "value"),
         State(f"{p}-targets-table", "data"),
         State(f"{p}-round-store", "data"),
@@ -629,13 +801,14 @@ def register_callbacks(p, kind, get_rounds, all_columns, empty_text):
     )
     def resize_grid(n_units, table_data, store):
         if not store or not n_units or not 1 <= n_units <= MAX_UNITS:
-            return (no_update,) * 4
+            return (no_update,) * 5
         info = get_round_info(kind, store["round_id"])
         if info is None:
-            return (no_update,) * 4
-        current = table_data[0] if table_data else {}
-        columns, data, style = editor_grid(kind, info, int(n_units), current)
-        return columns, data, style, summary_text(kind, info, int(n_units))
+            return (no_update,) * 5
+        columns, data, style, cell_cond = editor_grid(kind, info, int(n_units), table_data)
+        return columns, data, style, summary_text(kind, info, int(n_units)), cell_cond
+
+    register_toggle(f"{p}-targets-table", kind)
 
     @callback(
         Output(f"{p}-save-result", "children", allow_duplicate=True),
@@ -660,9 +833,9 @@ def register_callbacks(p, kind, get_rounds, all_columns, empty_text):
         n_units = int(n_units)
         round_id = store["round_id"]
 
-        results, bad = parse_cells(kind, n_units, table_data[0])
+        results, bad = parse_cells(kind, n_units, table_data)
         if bad:
-            return failed(dbc.Alert("Every cell must be 1 (break) or 0 (miss). Check: " + ", ".join(bad),
+            return failed(dbc.Alert("Every target must be a break or a miss. Check: " + ", ".join(bad),
                                     color="danger"))
 
         info = get_round_info(kind, round_id)
