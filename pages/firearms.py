@@ -16,6 +16,7 @@ from components.clay_targets import (
     SKEET_TARGET_IDS,
     TRAP_TARGET_IDS,
 )
+from components.trap_targets import get_rounds_targets, render_round
 from components.skeet_targets import (
     SHOT_CELL_STYLE,
     SHOT_HEADER_STYLE,
@@ -261,12 +262,18 @@ def get_firearm_shots(session, end_id):
     """, end_id=end_id)
 
 
+def get_round_targets(source, round_id):
+    """{(unit, shot order): 1/0} for a trap or double trap round; {} when none, None on error."""
+    targets = get_rounds_targets(source, [round_id])
+    return None if targets is None else targets.get(round_id, {})
+
+
 def get_end_shots(end_id, target_id):
     """The shot-by-shot record of one end, read from the table its target uses."""
     source = shot_source(target_id)
     try:
         session = Session()
-        result = {"source": source, "round": None, "shots": [], "fallback": []}
+        result = {"source": source, "round": None, "shots": [], "targets": None, "fallback": []}
         if source in ("trap", "double_trap"):
             round_table, shot_table = f"{source}_round", f"{source}_shot"
             rnd = _query(session, f"""
@@ -279,6 +286,8 @@ def get_end_shots(end_id, target_id):
                     select station, num_break from {shot_table}
                     where {round_table}_id = :round_id order by id
                 """, round_id=rnd[0][0])
+                # the target-by-target record, when there is one, replaces the station tally
+                result["targets"] = get_round_targets(source, rnd[0][0]) or None
         elif source == "skeet":
             rnd = _query(session, """
                 select id, discipline, coalesce(sequence, discipline), num_break
@@ -293,7 +302,7 @@ def get_end_shots(end_id, target_id):
         else:
             result["shots"] = get_firearm_shots(session, end_id)
         # some older clay ends only have a hit/miss tally in firearm_shot
-        if source != "firearm" and not result["shots"]:
+        if source != "firearm" and not result["shots"] and not result["targets"]:
             result["fallback"] = get_firearm_shots(session, end_id)
         session.close()
         return result
@@ -404,7 +413,12 @@ def render_end_shots(end):
         if rnd.get("num_break") is not None:
             info.append(f"{rnd['num_break']} breaks")
         parts.append(html.P(" · ".join(info), className="mb-2"))
-        if shots:
+        if record["targets"]:
+            parts += [
+                render_round(source, record["targets"], rnd.get("discipline"), rnd.get("starting_station")),
+                html.Small(f"From {source}_target.", className="text-muted d-block mt-1"),
+            ]
+        elif shots:
             render = render_skeet_shots if source == "skeet" else render_station_shots
             parts += [render(rnd, shots), note]
         else:

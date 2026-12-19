@@ -1,14 +1,16 @@
 import dash
-from dash import html, dcc, callback, Input, Output
-from dash.dash_table import DataTable
+from dash import html, dcc
 import dash_bootstrap_components as dbc
-import pandas as pd
 from sqlalchemy import text
 
 from models import Session
 from components.clayshooting_nav import clayshooting_header
+from components.trap_targets import register_callbacks, rounds_section, targets_section
 
 dash.register_page(__name__, path="/clayshooting/double-trap", redirect_from=["/double-trap"])
+
+PREFIX = "double-trap"
+KIND = "double_trap"
 
 
 def get_double_trap_rounds(discipline=None):
@@ -153,47 +155,11 @@ layout = dbc.Container(
             ], md=12),
             className="mb-3",
         ),
-        dbc.Row(
-            dbc.Col(
-                dbc.Spinner(html.Div(id="double-trap-rounds-datatable")),
-                width=12,
-            ),
-        ),
+        dbc.Row(dbc.Col(rounds_section(PREFIX), width=12)),
+        *targets_section(PREFIX, KIND),
     ],
     fluid=True,
 )
 
 
-@callback(
-    Output("double-trap-rounds-datatable", "children"),
-    Input("double-trap-filter-discipline", "value"),
-    Input("double-trap-filter-date-range", "start_date"),
-    Input("double-trap-filter-date-range", "end_date"),
-    Input("double-trap-filter-columns", "value"),
-)
-def load_double_trap_table(discipline, start_date, end_date, selected_columns):
-    data = get_double_trap_rounds(discipline=discipline)
-    if start_date:
-        data = [r for r in data if r["Visit Date"] and r["Visit Date"] >= start_date]
-    if end_date:
-        data = [r for r in data if r["Visit Date"] and r["Visit Date"] <= end_date]
-    if not data:
-        return html.P("No double trap rounds found.", className="text-muted")
-    if selected_columns:
-        columns = [col for col in COLUMNS if col["id"] in selected_columns]
-    else:
-        columns = COLUMNS
-    df = pd.DataFrame(data)
-    return DataTable(
-        columns=columns,
-        data=df.to_dict("records"),
-        sort_action="native",
-        filter_action="native",
-        page_action="native",
-        page_size=10,
-        style_cell={"textAlign": "left", "padding": "10px"},
-        style_header={"backgroundColor": "rgb(230, 230, 230)", "fontWeight": "bold"},
-        style_data_conditional=[
-            {"if": {"row_index": "odd"}, "backgroundColor": "rgb(248, 248, 248)"}
-        ],
-    )
+register_callbacks(PREFIX, KIND, get_double_trap_rounds, COLUMNS, "No double trap rounds found.")

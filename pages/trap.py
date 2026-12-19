@@ -1,14 +1,16 @@
 import dash
-from dash import html, dcc, callback, Input, Output
-from dash.dash_table import DataTable
+from dash import html, dcc
 import dash_bootstrap_components as dbc
-import pandas as pd
 from sqlalchemy import text
 
 from models import Session
 from components.clayshooting_nav import clayshooting_header
+from components.trap_targets import register_callbacks, rounds_section, targets_section
 
 dash.register_page(__name__, path="/clayshooting/trap", redirect_from=["/trap"])
+
+PREFIX = "trap"
+KIND = "trap"
 
 
 def get_trap_rounds(discipline=None):
@@ -22,7 +24,8 @@ def get_trap_rounds(discipline=None):
                 c1.constriction as constriction1, c1.diametre_in as diametre_in1,
                 c2_ma."name" as choke_manufacturer2, c2."name" as choke2,
                 c2.constriction as constriction2, c2.diametre_in as diametre_in2,
-                t.num_break, t.distance_yard, t.distance_m, t.remarks, tgt.target_name
+                t.num_break, t.distance_yard, t.distance_m, t.remarks, tgt.target_name,
+                t.starting_station
             from firearm_visit v
             join firearm_end e on v.id = e.firearm_visit_id
             -- left joins: VR rounds have no ammunition or cartridge
@@ -53,6 +56,7 @@ def get_trap_rounds(discipline=None):
                 "Dist (yd)": row[17],
                 "Dist (m)": row[18],
                 "Breaks": row[16],
+                "Start Station": row[21],
                 "Gun": row[4],
                 "Choke 1": row[9],
                 "Constriction 1": row[10],
@@ -91,6 +95,7 @@ COLUMNS = [
     {"name": "Dist (yd)",             "id": "Dist (yd)",             "type": "numeric"},
     {"name": "Dist (m)",              "id": "Dist (m)",              "type": "numeric"},
     {"name": "Breaks",                "id": "Breaks",                "type": "numeric"},
+    {"name": "Start Station",         "id": "Start Station",         "type": "numeric"},
     {"name": "Gun",                   "id": "Gun",                   "type": "text"},
     {"name": "Choke 1",               "id": "Choke 1",               "type": "text"},
     {"name": "Constriction 1",        "id": "Constriction 1",        "type": "text"},
@@ -156,47 +161,11 @@ layout = dbc.Container(
             ], md=12),
             className="mb-3",
         ),
-        dbc.Row(
-            dbc.Col(
-                dbc.Spinner(html.Div(id="trap-rounds-datatable")),
-                width=12,
-            ),
-        ),
+        dbc.Row(dbc.Col(rounds_section(PREFIX), width=12)),
+        *targets_section(PREFIX, KIND),
     ],
     fluid=True,
 )
 
 
-@callback(
-    Output("trap-rounds-datatable", "children"),
-    Input("trap-filter-discipline", "value"),
-    Input("trap-filter-date-range", "start_date"),
-    Input("trap-filter-date-range", "end_date"),
-    Input("trap-filter-columns", "value"),
-)
-def load_trap_table(discipline, start_date, end_date, selected_columns):
-    data = get_trap_rounds(discipline=discipline)
-    if start_date:
-        data = [r for r in data if r["Visit Date"] and r["Visit Date"] >= start_date]
-    if end_date:
-        data = [r for r in data if r["Visit Date"] and r["Visit Date"] <= end_date]
-    if not data:
-        return html.P("No trap rounds found.", className="text-muted")
-    if selected_columns:
-        columns = [col for col in COLUMNS if col["id"] in selected_columns]
-    else:
-        columns = COLUMNS
-    df = pd.DataFrame(data)
-    return DataTable(
-        columns=columns,
-        data=df.to_dict("records"),
-        sort_action="native",
-        filter_action="native",
-        page_action="native",
-        page_size=10,
-        style_cell={"textAlign": "left", "padding": "10px"},
-        style_header={"backgroundColor": "rgb(230, 230, 230)", "fontWeight": "bold"},
-        style_data_conditional=[
-            {"if": {"row_index": "odd"}, "backgroundColor": "rgb(248, 248, 248)"}
-        ],
-    )
+register_callbacks(PREFIX, KIND, get_trap_rounds, COLUMNS, "No trap rounds found.")
